@@ -514,8 +514,10 @@ impl<'a> Modalizer<'a> {
     ///   definition: ![captured..., v]: (mdef_<id> @ captured... @ v) <=> body
     /// so an axiom whose formula argument is a variable (`(confersNorm ?A ?F
     /// ?N)`) matches it by first-order unification; clausifying the body
-    /// itself leaves nothing for the variable to match.  Atoms, and nested
-    /// modal occurrences (see `is_modal_occurrence`), stay as they are.
+    /// itself leaves nothing for the variable to match.  Atoms, nested modal
+    /// occurrences (see `is_modal_occurrence`), and schemas over formula or
+    /// predicate variables (`(knows ?A (and ?P ?Q))`, which are patterns
+    /// themselves and must stay open for instantiation) stay as they are.
     fn name_formula(&mut self, body: ThfExpr, v: u32) -> ThfExpr {
         if !matches!(
             body,
@@ -537,6 +539,9 @@ impl<'a> Modalizer<'a> {
             let Some(sort) = self.binders.get(&x).and_then(|s| lift_binder(s).ok()) else {
                 return body;
             };
+            if matches!(sort, HoSort::Fn(..)) {
+                return body;
+            }
             captured.push((x, sort));
         }
         let name = format!("{}{}", self.def_prefix, self.defs.len());
@@ -909,10 +914,11 @@ impl TranslationLayer {
                         problem.declare(d);
                     }
                     problem.with_axiom(cf.expr);
+                    sid_map.push(sid);
                     for def in cf.defs {
                         problem.with_axiom(def);
+                        sid_map.push(sid);
                     }
-                    sid_map.push(sid);
                 }
                 ThfEntry::Dropped(reason) => {
                     dropped += 1;
@@ -943,6 +949,7 @@ impl TranslationLayer {
                     }
                     for def in m.defs {
                         problem.with_axiom(def);
+                        sid_map.push(*conjecture.first().unwrap_or(&0));
                     }
                     problem.conjecture(m.expr);
                 }
@@ -1414,16 +1421,42 @@ mod tests {
     }
 
     #[test]
-    fn atomic_and_modal_formula_arguments_are_not_named() {
+    fn atomic_modal_and_schematic_formula_arguments_are_not_named() {
         let t = make_trans(
             "(knows John (located Rex Yard))
-             (holdsDuring (YearFn 2025) (knows Sue (located Rex Barn)))",
+             (holdsDuring (YearFn 2025) (knows Sue (located Rex Barn)))
+             (=> (knows ?A (and ?P ?Q)) (knows Bill ?P))",
         );
-        for marker in ["John", "Sue"] {
+        for marker in ["John", "Sue", "Bill"] {
             let c = modal_of(&t, marker);
             assert!(c.defs.is_empty(), "{marker}: {:?}", c.defs);
             assert!(!c.expr.thf().contains("mdef_"), "{marker}");
         }
+    }
+
+    #[test]
+    fn formula_definitions_map_to_their_sentence() {
+        let t = make_trans(
+            "(knows John (and (located Rex Yard) (located Rex Barn)))
+             (knows Sue (located Rex House))",
+        );
+        let (john, sue) = (root_with(&t, "John"), root_with(&t, "Sue"));
+        let (problem, sid_map) = t.assemble_problem_modal(&[john, sue], &[], &[], None);
+        let mapped: Vec<(String, SentenceId)> = problem
+            .axioms()
+            .iter()
+            .map(ThfExpr::thf)
+            .zip(sid_map.iter().copied())
+            .collect();
+        let of = |pat: &str| -> Vec<SentenceId> {
+            mapped
+                .iter()
+                .filter(|(text, _)| text.contains(pat))
+                .map(|(_, sid)| *sid)
+                .collect()
+        };
+        assert_eq!(of("s__Barn"), [john], "the definition: {mapped:?}");
+        assert_eq!(of("s__House"), [sue], "{mapped:?}");
     }
 
     #[test]
