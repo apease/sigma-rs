@@ -19,7 +19,11 @@ pub(crate) mod formulas;
 pub mod ir;
 pub mod literal;
 pub(crate) mod lower;
+#[cfg(feature = "modal")]
+pub(crate) mod lower_modal;
 pub(crate) mod lower_thf;
+#[cfg(feature = "modal")]
+pub(crate) mod modal;
 pub mod operator;
 #[cfg(feature = "external-prover")]
 pub(crate) mod poly_expand;
@@ -46,6 +50,8 @@ use crate::semantics::SemanticLayer;
 // pub(crate) use crate::trans::ir::problem;
 use crate::types::SentenceId;
 use caches::formulas_fof::FormulasFof;
+#[cfg(feature = "modal")]
+use caches::formulas_modal::FormulasModal;
 use caches::formulas_tff::FormulasTff;
 use caches::formulas_thf::FormulasThf;
 use caches::ho_signatures::HoSignatures;
@@ -96,6 +102,12 @@ pub struct TranslationLayer {
     /// TFF caches fill, as cached formulas bake it in.  The underlying caches
     /// keep true sorts; the collapse happens at the trans read helpers.
     pub(crate) reals_only: std::sync::atomic::AtomicBool,
+    /// THF arithmetic: when set, the THF lowering types numbers and numeric
+    /// positions with the TFF sort inference and emits `$int` / `$rat` /
+    /// `$real` numerals and the interpreted arithmetic symbols (`$sum`,
+    /// `$less`, ...) instead of opaque `n__42 : $i` constants.  Off by
+    /// default: provers without THF arithmetic reject such problems.
+    pub(crate) thf_arith: std::sync::atomic::AtomicBool,
     /// Lazy memoization table populated by `sort_for_symbol`.
     pub(crate) symbol_sort: Cache<SymbolSort>,
     /// Memoised THF (bi-sorted) signatures for the higher-order lowering.
@@ -103,6 +115,10 @@ pub struct TranslationLayer {
     /// SentenceId to THF lowering (higher-order, bi-sorted) with structured
     /// drop reasons.
     pub(crate) formulas_thf: Cache<FormulasThf>,
+    /// SentenceId to modal (possible-worlds) THF: `formulas_thf` world-indexed
+    /// (`lower_modal.rs`).
+    #[cfg(feature = "modal")]
+    pub(crate) formulas_modal: Cache<FormulasModal>,
     /// SentenceId to [`CachedFormula`] in TFF mode (`hide_numbers = false`).
     /// Suppressed sentences are absent.  Invalidated on taxonomy and
     /// domain/range changes.
@@ -139,9 +155,12 @@ impl TranslationLayer {
             suppressed: RwLock::new(HashSet::new()),
             rewrite_dirty: std::sync::atomic::AtomicBool::new(false),
             reals_only: std::sync::atomic::AtomicBool::new(false),
+            thf_arith: std::sync::atomic::AtomicBool::new(false),
             symbol_sort: Cache::new(cfg, SymbolSort),
             ho_signatures: Cache::new(cfg, HoSignatures),
             formulas_thf: Cache::new(cfg, FormulasThf),
+            #[cfg(feature = "modal")]
+            formulas_modal: Cache::new(cfg, FormulasModal),
             formulas_tff: Cache::new(cfg, FormulasTff),
             formulas_fof: Cache::new(cfg, FormulasFof),
             predvar_cache: RwLock::new(HashMap::new()),
@@ -178,6 +197,8 @@ impl Layer for TranslationLayer {
             bind(&self.symbol_sort, self),
             bind(&self.ho_signatures, self),
             bind(&self.formulas_thf, self),
+            #[cfg(feature = "modal")]
+            bind(&self.formulas_modal, self),
             bind(&self.sort_annotations, self),
             bind(&self.formulas_tff, self),
             bind(&self.formulas_fof, self),
@@ -217,6 +238,7 @@ impl TopLayer for TranslationLayer {
         let layer = Self::from_semantic(semantic);
         // Emission config is not a cache — carry it across clones.
         layer.set_reals_only(self.reals_only());
+        layer.set_thf_arith(self.thf_arith());
         layer
     }
 
@@ -243,6 +265,25 @@ impl TranslationLayer {
         self.reals_only.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Switch THF arithmetic (see the `thf_arith` field).  A change clears
+    /// the THF caches, whose entries bake the mode in.
+    pub fn set_thf_arith(&self, on: bool) {
+        let was = self
+            .thf_arith
+            .swap(on, std::sync::atomic::Ordering::Relaxed);
+        if was != on {
+            self.formulas_thf.clear();
+            #[cfg(feature = "modal")]
+            self.formulas_modal.clear();
+        }
+    }
+
+    /// Whether THF arithmetic is on.
+    #[inline]
+    pub(crate) fn thf_arith(&self) -> bool {
+        self.thf_arith.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Collapse a numeric sort to `$real` under reals-only mode; identity
     /// otherwise.  Applied at every sort-producing read the lowering uses.
     #[inline]
@@ -262,6 +303,11 @@ impl<L: HasTranslation> crate::KnowledgeBase<L> {
     /// See [`TranslationLayer::set_reals_only`].
     pub fn set_reals_only(&self, on: bool) {
         self.layer.translation().set_reals_only(on);
+    }
+
+    /// Switch THF arithmetic.  See [`TranslationLayer::set_thf_arith`].
+    pub fn set_thf_arith(&self, on: bool) {
+        self.layer.translation().set_thf_arith(on);
     }
 }
 

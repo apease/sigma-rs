@@ -12,7 +12,8 @@
 // 1-to-1 — each variant emits exactly one THF construct, and the emitter is
 // a plain structural fold with no rewriting.  Typing discipline is the
 // phase-1 bi-sorted scheme: `$i`, `$o`, and arrows over them (SUMO's class
-// taxonomy stays as `instance` guards, exactly like the FOF encoding).
+// taxonomy stays as `instance` guards, exactly like the FOF encoding), plus
+// `$int` / `$rat` / `$real` when THF arithmetic is on.
 
 #[cfg(feature = "external-prover")]
 #[cfg(feature = "external-prover")]
@@ -22,18 +23,44 @@ use std::collections::HashSet;
 #[cfg(feature = "external-prover")]
 use std::fmt::Write as _;
 
-/// A TH0 sort: `$i`, `$o`, or a (right-associated, curried) arrow.
+/// A TH0 sort: `$i`, `$o`, the declared world sort `w`, or a
+/// (right-associated, curried) arrow.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HoSort {
     /// The individual sort `$i`.
     I,
     /// The Boolean sort `$o`.
     O,
+    /// The possible-worlds sort `w` of the modal (Kripke) encoding
+    /// (`trans/lower_modal.rs`); a declared `$tType`.
+    W,
+    /// `$int` (THF arithmetic, `TranslationLayer::set_thf_arith`).
+    Int,
+    /// `$rat` (THF arithmetic).
+    Rat,
+    /// `$real` (THF arithmetic).
+    Real,
     /// `σ > τ`.
     Fn(Box<HoSort>, Box<HoSort>),
 }
 
+/// The name of the declared world sort [`HoSort::W`].
+#[cfg(feature = "external-prover")]
+pub const WORLD_SORT: &str = "w";
+
 impl HoSort {
+    /// Split a curried arrow into its argument sorts and final result sort
+    /// (`a > b > c` -> `([a, b], c)`); a non-arrow sort has no arguments.
+    pub fn uncurry(&self) -> (Vec<HoSort>, HoSort) {
+        let mut args = Vec::new();
+        let mut cur = self;
+        while let HoSort::Fn(a, b) = cur {
+            args.push((**a).clone());
+            cur = b;
+        }
+        (args, cur.clone())
+    }
+
     /// `args₀ > args₁ > … > ret` (right-associated).
     pub fn curry(args: &[HoSort], ret: HoSort) -> HoSort {
         args.iter()
@@ -48,6 +75,10 @@ impl HoSort {
         match self {
             HoSort::I => "$i".to_string(),
             HoSort::O => "$o".to_string(),
+            HoSort::W => WORLD_SORT.to_string(),
+            HoSort::Int => "$int".to_string(),
+            HoSort::Rat => "$rat".to_string(),
+            HoSort::Real => "$real".to_string(),
             HoSort::Fn(a, b) => {
                 let left = match **a {
                     HoSort::Fn(..) => format!("({})", a.thf()),
@@ -55,6 +86,19 @@ impl HoSort {
                 };
                 format!("{} > {}", left, b.thf())
             }
+        }
+    }
+}
+
+impl From<crate::trans::Sort> for HoSort {
+    /// The THF sort of a first-order (TFF) sort: `Individual` is `$i`.
+    fn from(s: crate::trans::Sort) -> Self {
+        use crate::trans::Sort;
+        match s {
+            Sort::Individual => HoSort::I,
+            Sort::Integer => HoSort::Int,
+            Sort::Rational => HoSort::Rat,
+            Sort::Real => HoSort::Real,
         }
     }
 }
@@ -166,6 +210,8 @@ impl ThfExpr {
 #[cfg(feature = "external-prover")]
 #[derive(Debug, Clone, Default)]
 pub struct HoProblem {
+    /// Declared base types (`thf(<t>_tp, type, <t>: $tType).`), in order.
+    types: Vec<String>,
     decls: Vec<ThfConst>,
     decl_names: HashSet<String>,
     axioms: Vec<ThfExpr>,
@@ -178,11 +224,36 @@ impl HoProblem {
         Self::default()
     }
 
+    /// Declare a base type (`<name>: $tType`); deduped by name.
+    pub fn declare_type(&mut self, name: &str) {
+        if !self.types.iter().any(|t| t == name) {
+            self.types.push(name.to_string());
+        }
+    }
+
+    /// The declared base types, in declaration order.
+    pub fn types(&self) -> &[String] {
+        &self.types
+    }
+
     /// Declare a constant; deduped by name (first declaration wins).
     pub fn declare(&mut self, c: ThfConst) {
         if self.decl_names.insert(c.name.clone()) {
             self.decls.push(c);
         }
+    }
+
+    /// Whether every constant in `decls` is either new to the problem or
+    /// already declared at the same sort.  A formula failing this is
+    /// ill-typed in the problem (one constant cannot have two sorts).
+    pub fn declares_consistently(&self, decls: &[ThfConst]) -> bool {
+        decls.iter().all(|d| {
+            !self.decl_names.contains(&d.name)
+                || self
+                    .decls
+                    .iter()
+                    .any(|e| e.name == d.name && e.sort == d.sort)
+        })
     }
 
     pub fn with_axiom(&mut self, e: ThfExpr) {
@@ -255,6 +326,22 @@ mod tests {
         assert_eq!(lam.thf(), "(^ [X1: $i] : (s__p @ X1))");
         let q = ThfExpr::Exists(2, HoSort::O, Box::new(ThfExpr::Var(2)));
         assert_eq!(q.thf(), "(? [X2: $o] : X2)");
+    }
+
+    #[test]
+    fn conflicting_declarations_are_detected() {
+        let mut p = HoProblem::new();
+        let c = |sort| ThfConst {
+            name: "s__p".into(),
+            sort,
+        };
+        p.declare(c(HoSort::curry(&[HoSort::I], HoSort::O)));
+        assert!(p.declares_consistently(&[c(HoSort::curry(&[HoSort::I], HoSort::O))]));
+        assert!(!p.declares_consistently(&[c(HoSort::curry(&[HoSort::I, HoSort::I], HoSort::O))]));
+        assert!(p.declares_consistently(&[ThfConst {
+            name: "s__q".into(),
+            sort: HoSort::Int,
+        }]));
     }
 
     #[test]

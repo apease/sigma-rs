@@ -48,11 +48,19 @@ pub struct ExternalOpts {
     /// selected axioms carry numerals); `Thf` assembles through the
     /// translation layer's higher-order pipeline instead.
     pub mode: TptpLang,
+    /// Translate with the modal (possible-worlds, Kripke) THF encoding
+    /// (`trans/lower_modal.rs`).  Implies `Thf`.
+    pub modal: bool,
 }
 
 impl CommonProverOpts for ExternalOpts {
     fn require_min_lang(&mut self, minimum: TptpLang) {
         self.mode = self.mode.at_least(minimum);
+    }
+
+    fn require_modal(&mut self) {
+        self.modal = true;
+        self.mode = self.mode.at_least(TptpLang::Thf);
     }
 
     fn selection(&self) -> SineParams {
@@ -208,7 +216,11 @@ impl<T: HasTranslation + 'static> ProvingLayer for ExternalProverLayer<T> {
     ) -> Vec<(std::sync::Arc<crate::types::Sentence>, SentenceId)> {
         let syn = &self.translation().semantic.syntactic;
         let tag = syn.unique_source_key("query");
-        let mut asts = asts.to_vec();
+        let mut asts: Vec<_> = asts
+            .iter()
+            .cloned()
+            .map(crate::parse::macros::shield_top_level_forall)
+            .collect();
         for ast in &mut asts {
             ast.attribute_to(&tag);
         }
