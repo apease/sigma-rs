@@ -226,6 +226,27 @@ impl ModalVocab {
         self.derived.get(name).map(|(k, b)| (*k, b.as_str()))
     }
 
+    /// The `modalAttribute` modalities with a reading of their own (derived
+    /// or neighborhood ones, such as Prohibition and Likely), sorted.  A
+    /// neighborhood entry is a modality when its SUMO name is capitalized
+    /// (SUMO names attributes UpperCamelCase, relations lowerCamelCase).
+    pub(crate) fn special_modalities(&self) -> Vec<String> {
+        let capitalized = |n: &&String| {
+            n.strip_prefix(S)
+                .and_then(|r| r.chars().next())
+                .is_some_and(char::is_uppercase)
+        };
+        let mut out: Vec<String> = self
+            .derived
+            .keys()
+            .chain(self.neighborhood.keys().filter(capitalized))
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// For a neighborhood operator or modality constant (or an operator's
     /// mention individual, `s__doubts__m`), its axioms.
     pub(crate) fn neighborhood(&self, name: &str) -> Option<&[NeighborhoodAx]> {
@@ -531,6 +552,24 @@ mod tests {
         assert_eq!(v.neighborhood("s__Unlikely"), None);
         assert_eq!(v.neighborhood("s__Necessity"), None);
         assert_eq!(v.derived("s__Necessity"), None);
+    }
+
+    #[test]
+    fn special_modalities_are_the_derived_and_neighborhood_modalities() {
+        let s = ModalVocab::get().special_modalities();
+        for m in [
+            "s__Possibility",
+            "s__Permission",
+            "s__Prohibition",
+            "s__Unlikely",
+            "s__Likely",
+        ] {
+            assert!(s.iter().any(|x| x == m), "{m} in {s:?}");
+        }
+        assert!(
+            !s.iter().any(|x| x == "s__doubts" || x == "s__Obligation"),
+            "{s:?}"
+        );
     }
 
     #[test]
