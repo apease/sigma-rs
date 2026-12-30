@@ -22,7 +22,7 @@ path = "src/lib.rs"
 # every `span()` is a no-op, so this flag carries no cost in
 # non-profiling runs. Also enables JSON RPC API used for language
 # server
-default = ["parallel", "integrated-prover", "alloc-mi", "modal"]
+default = ["parallel", "integrated-prover", "alloc-mi", "modal", "owl"]
 
 # Pure-Rust path with subprocess prover: translate / validate / load
 # PLUS ask / test, running against an external `vampire` binary.
@@ -59,6 +59,9 @@ parallel = ["sigmakee-rs-sdk/parallel", "dep:rayon"]
 # Modal (possible-worlds) THF translation: `--modal true` and TQs with
 # `(holUseModals true)`.
 modal = ["ask", "sigmakee-rs-sdk/modal"]
+
+# `sumo translate --owl`: export the KB's OWL 2 DL fragment.
+owl = ["sigmakee-rs-sdk/owl"]
 
 # Enable the JSON RPC server which allows you to utilize the cli
 # programmatically like via an IDE. Requires ask but not integrated
